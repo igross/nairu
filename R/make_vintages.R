@@ -304,7 +304,7 @@ run_one_vintage <- function(rel_date) {
                   refresh = 0)
 
   summarised <- as.data.frame(fit) |>
-    select(contains("NAIRU")) |>
+    select(starts_with("NAIRU[", ignore.case = FALSE)) |>
     pivot_longer(everything()) |>
     group_by(name) |>
     summarise(median = median(value),

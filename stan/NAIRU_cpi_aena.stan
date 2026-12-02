@@ -63,7 +63,7 @@ transformed data {
 
 parameters {
   // ── Latent state & initial conditions ─────────────────────────────
-  vector[T] NAIRU;
+  vector[T] nairu_innovation;
   real<lower = 4.9,  upper = 6.1>        nhat_init;
   vector<lower = -4.5, upper = 7.5>[7]   pthat_init;
   vector<lower = -5,   upper = 7>[5]     puhat_init;
@@ -102,9 +102,15 @@ parameters {
   real<lower = 0,    upper = 4.17>       eps_pu;
 }
 
-
+transformed parameters {
+  vector[T] NAIRU;
+  NAIRU[1] = nhat_init + tau * nairu_innovation[1];
+  for (t in 2:T) NAIRU[t] = NAIRU[t-1] + tau * nairu_innovation[t];
+}
 
 model {
+  nairu_innovation ~ std_normal();
+
   // ── Priors ────────────────────────────────────────────────────────────────
   // ρ = 0.5  decay for lag means
   for (k in 1:4) {
@@ -144,16 +150,11 @@ model {
 
   // ── State & Observation Equations ─────────────────────────────────────────
   {
-    vector[T] nairu_hat;
     vector[T] pt_hat;
     vector[T] pu_hat;
 
-    nairu_hat[1] = nhat_init;
     pt_hat[1:7]  = pthat_init;
     pu_hat[1:5]  = puhat_init;
-
-    // simple random-walk for NAIRU
-    for (t in 2:T) nairu_hat[t] = NAIRU[t-1];
 
     // π_t equation (t ≥ 4)
     for (t in 8:T) {
@@ -203,7 +204,6 @@ model {
     }
 
     // ── Likelihood ──────────────────────────────────────────────────────────
-    target += normal_lpdf(NAIRU    | nairu_hat, tau);
     target += normal_lpdf(Y[,4]    | pt_hat   , eps_pt);
     if (missing_aena_index > 0) {
       for (t in 1:T) {

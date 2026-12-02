@@ -13,7 +13,7 @@ data {
 }
 
 parameters {
-  vector[T] NAIRU;
+  vector[T] nairu_innovation;
   real<lower = 4.9,  upper = 6.1>        nhat_init;
   vector<lower = -5,   upper = 7>[5]     wage_init;
   real<lower = 0,   upper = 0.40>        tau;
@@ -27,7 +27,15 @@ parameters {
   real<lower = 0,    upper = 4.17>       eps_wage;
 }
 
+transformed parameters {
+  vector[T] NAIRU;
+  NAIRU[1] = nhat_init + tau * nairu_innovation[1];
+  for (t in 2:T) NAIRU[t] = NAIRU[t-1] + tau * nairu_innovation[t];
+}
+
 model {
+  nairu_innovation ~ std_normal();
+
   for (k in 1:2) {
     gamma_wage_lag[k] ~ normal(pow(0.5, k) * -2, 1);
   }
@@ -45,13 +53,9 @@ model {
   wage_missing ~ normal(0.7  , 1);
 
   {
-    vector[T] nairu_hat;
     vector[T] wage_hat;
 
-    nairu_hat[1] = nhat_init;
     wage_hat[1:5] = wage_init;
-
-    for (t in 2:T) nairu_hat[t] = NAIRU[t-1];
 
     for (t in 6:T) {
       real exp_now  = delta_wage_0 * Y[t, 3];
@@ -65,8 +69,6 @@ model {
       wage_hat[t] = exp_now + ugap_now + mom_now
                    + xi_wage[1] * Y[t, 4] + xi_wage[2] * Y[t, 5];
     }
-
-    target += normal_lpdf(NAIRU | nairu_hat, tau);
 
     for (t in 1:T) {
       if (wage_obs[t] == 1) {
