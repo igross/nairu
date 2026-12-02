@@ -1,2 +1,2 @@
-date,unemployment_rate,expected_inflation,actual_inflation,inflation_surprise,nairu_revision,analysis
-2026 Q4,4.8648326,0.8267560060889729,1,0.17324399391102707,higher,"Given unemployment was 4.86%, we expect inflation to be around 0.83%. It was in fact 1.00%, which revises our NAIRU estimate higher."
+date,unemployment_rate,fitted_inflation,actual_inflation,inflation_residual,analysis
+2026 Q3,4.637480266666667,0.7968173031846525,1,0.2031826968153475,"In 2026 Q3, unemployment was 4.64%. Observed trimmed-mean inflation was 1.00% and fitted inflation was 0.80%. This is an in-sample residual, not a forecast or a NAIRU revision."
