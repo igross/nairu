@@ -122,16 +122,19 @@ R_6457 <- abs_6457 %>%
 
 # 6202.0 Labour Force Data
 R_6202 <- abs_6202 %>%
-  filter(series_id == "A84423050A") %>%
-  mutate(date = zoo::as.yearqtr(date)) %>%
+  filter(series_id == "A84423050A", is.finite(value), !is.na(date)) %>%
+  mutate(month = lubridate::floor_date(as.Date(date), "month")) %>%
+  distinct(month, .keep_all = TRUE) %>%
+  mutate(date = zoo::as.yearqtr(month)) %>%
   group_by(date) %>%
-  summarise(LUR = mean(value, na.rm = TRUE), .groups = "drop")
+  summarise(LUR = mean(value), unemployment_months = n(), .groups = "drop")
 
 R_trimmed_mean <- abs_trimmed_mean %>%
-  filter(series_id %in% trimmed_mean_series_ids) %>%
+  filter(series_id %in% trimmed_mean_series_ids, is.finite(value), !is.na(date)) %>%
   mutate(date = zoo::as.yearqtr(date)) %>%
   rename(DLPTM = value) %>%
-  select(date, DLPTM)
+  select(date, DLPTM) %>%
+  distinct()
 
 
 #Bond-market inflation expectations
@@ -214,174 +217,63 @@ ggsave(
 message(glue::glue("💾 Saved transformed series plot to {plot_path}"))
 
 
-# ── Extend pie_rbaq forward to latest_trimmed_mean_date ───────────────────────
-latest_trimmed_mean_date <- max(R_trimmed_mean$date)
-latest_pie_date <- max(pie_rbaq$date)
-
-if (latest_trimmed_mean_date > latest_pie_date) {
-
-  # Quarters we still need (as yearqtr objects)
-  new_dates <- seq(from = latest_pie_date + 0.25,  # next quarter
-                   to   = latest_trimmed_mean_date,
-                   by   = 0.25)
-
-  # Grab the last observed row (all columns) and duplicate for each new date
-  last_row  <- pie_rbaq %>% filter(date == latest_pie_date)
-  new_rows  <- purrr::map_dfr(new_dates, ~ last_row %>% mutate(date = .x))
-
-  # Append and keep chronological order
-  pie_rbaq  <- bind_rows(pie_rbaq, new_rows) %>% arrange(date)
-}
-
-
-
-
-data_set <- list(R_5206, R_6457, R_6202, R_trimmed_mean, pie_rbaq, R_6345) %>%
-  Reduce(function(dtf1, dtf2) full_join(dtf1, dtf2, by = "date"), .)
-
-
-# ---- Monthly partial update for latest quarter --------------------------------------
-use_monthly_partial <- tolower(Sys.getenv("USE_MONTHLY_PARTIAL", unset = "true")) %in% c("1", "true", "yes")
-partial_debug <- NULL
-
-if (use_monthly_partial) {
-  message("🧩 USE_MONTHLY_PARTIAL enabled: building partial-quarter updates for unemployment and inflation.")
-
-  data_set <- data_set %>%
-    mutate(
-      LUR_full = LUR,
-      DLPTM_full = DLPTM
-    )
-
-  # Monthly unemployment partial (current quarter average of available months)
-  lur_monthly <- abs_6202 %>%
-    filter(series_id == "A84423050A") %>%
-    transmute(month_date = as.Date(date), LUR_monthly = value) %>%
-    filter(!is.na(month_date), !is.na(LUR_monthly))
-
-  latest_month <- max(lur_monthly$month_date, na.rm = TRUE)
-  latest_qtr <- as.yearqtr(latest_month)
-  qtr_start <- as.Date(latest_qtr)
-  qtr_end <- seq(qtr_start, by = "quarter", length.out = 2)[2] - 1
-
-  lur_partial <- lur_monthly %>%
-    filter(month_date >= qtr_start, month_date <= qtr_end) %>%
-    summarise(value = mean(LUR_monthly, na.rm = TRUE)) %>%
-    pull(value)
-
-  # Monthly inflation partial (ABS monthly CPI indicator all groups, SA)
-  monthly_cpi_raw <- tryCatch(
-    read_abs(series_id = "A124351883L"),
-    error = function(e) {
-      message("⚠ Unable to load monthly CPI indicator series A124351883L: ", conditionMessage(e))
-      tibble::tibble(date = as.Date(character()), value = numeric())
-    }
-  )
-
-  cpi_partial <- NA_real_
-  cpi_months_used <- 0L
-  if (nrow(monthly_cpi_raw) > 0) {
-    cpi_monthly <- monthly_cpi_raw %>%
-      transmute(month_date = as.Date(date), cpi_index = value) %>%
-      filter(!is.na(month_date), !is.na(cpi_index)) %>%
-      arrange(month_date)
-
-    prev_qtr <- latest_qtr - 0.25
-    prev_start <- as.Date(prev_qtr)
-    prev_end <- qtr_start - 1
-
-    prev_qtr_mean <- cpi_monthly %>%
-      filter(month_date >= prev_start, month_date <= prev_end) %>%
-      summarise(value = mean(cpi_index, na.rm = TRUE)) %>%
-      pull(value)
-
-    curr_qtr_months <- cpi_monthly %>%
-      filter(month_date >= qtr_start, month_date <= qtr_end) %>%
-      slice_tail(n = 3)
-    cpi_months_used <- nrow(curr_qtr_months)
-
-    if (cpi_months_used > 0 && is.finite(prev_qtr_mean) && prev_qtr_mean > 0) {
-      last_idx <- dplyr::last(curr_qtr_months$cpi_index)
-      filled_idx <- c(curr_qtr_months$cpi_index, rep(last_idx, 3 - cpi_months_used))
-      curr_qtr_mean_partial <- mean(filled_idx)
-      cpi_partial <- 100 * (curr_qtr_mean_partial / prev_qtr_mean - 1)
-    }
-  }
-
-  if (is.finite(lur_partial)) {
-    data_set <- data_set %>%
-      mutate(LUR = ifelse(date == latest_qtr, lur_partial, LUR))
-  }
-
-  if (is.finite(cpi_partial)) {
-    data_set <- data_set %>%
-      mutate(DLPTM = ifelse(date == latest_qtr, cpi_partial, DLPTM))
-  }
-
-  partial_debug <- tibble::tibble(
-    date = latest_qtr,
-    LUR_full = data_set %>% filter(date == latest_qtr) %>% pull(LUR_full),
-    LUR_partial = data_set %>% filter(date == latest_qtr) %>% pull(LUR),
-    DLPTM_full = data_set %>% filter(date == latest_qtr) %>% pull(DLPTM_full),
-    DLPTM_partial = data_set %>% filter(date == latest_qtr) %>% pull(DLPTM),
-    cpi_months_used = cpi_months_used
-  )
-
-  readr::write_csv(partial_debug, file.path(data_dir, "latest_quarter_partial_inputs.csv"))
-
-  partial_long <- partial_debug %>%
-    tidyr::pivot_longer(
-      cols = c(LUR_full, LUR_partial, DLPTM_full, DLPTM_partial),
-      names_to = c("series", "version"),
-      names_sep = "_",
-      values_to = "value"
-    ) %>%
-    mutate(version = factor(version, levels = c("full", "partial")))
-
-  p_partial <- ggplot(partial_long, aes(x = version, y = value, fill = version)) +
-    geom_col(width = 0.6) +
-    facet_wrap(~series, scales = "free_y") +
-    labs(
-      title = paste0("Latest-quarter partial update crosswalk (", latest_qtr, ")"),
-      subtitle = paste0("Monthly CPI months used: ", cpi_months_used),
-      x = NULL,
-      y = "Value"
-    ) +
-    theme_minimal(base_size = 11) +
-    theme(legend.position = "none")
-
-  ggsave(file.path(out_dir, "latest_quarter_partial_crosswalk.png"), p_partial, width = 9, height = 5, dpi = 300)
-}
-
-log_dataset_debug(data_set, "Merged dataset (pre-filter/LOCF)")
-
-#data_set$pie_bondq <- replace(data_set$pie_bondq,is.na(data_set$pie_bondq),2.5/4)
-
-
-data_set <- data_set %>%
+# Select the common observed endpoint before carrying forward any values.
+# Neither future spreadsheet dates, a partial unemployment quarter, nor a
+# carried-forward input may qualify a quarter for the production fit.
+observed_data <- list(R_5206, R_6457, R_6202, R_trimmed_mean, R_6345) %>%
+  Reduce(function(lhs, rhs) full_join(lhs, rhs, by = "date"), .) %>%
   filter(!is.na(date)) %>%
   arrange(date)
 
-filled_data_set <- data_set %>%
-  mutate(across(-date, ~ na.locf(.x, na.rm = FALSE)))
-
-latest_data_date <- max(data_set$date, na.rm = TRUE)
-wage_columns <- c("DLNULC", "DLWPI", "DLAENA")
-
-for (w_col in wage_columns) {
-  if (w_col %in% names(filled_data_set)) {
-    reset_mask <- is.na(data_set[[w_col]]) & data_set$date == latest_data_date
-    filled_data_set[[w_col]][reset_mask] <- NA_real_
-  }
+if (anyDuplicated(observed_data$date)) {
+  stop("Duplicate observed quarters in the NAIRU input join.")
 }
 
-data_set <- filled_data_set
+required_observations <- c("DLNULC", "DLAENA", "dl4pmcg", "LUR", "DLPTM", "DLWPI")
+last_finished_quarter <- zoo::as.yearqtr(Sys.Date()) - 0.25
+observed_endpoints <- observed_data %>%
+  filter(date <= last_finished_quarter, unemployment_months == 3L,
+         if_all(all_of(required_observations), is.finite))
+if (nrow(observed_endpoints) == 0L) {
+  stop("No completed quarter with all observed inputs for the NAIRU fit.")
+}
 
+fit_end <- max(observed_endpoints$date)
+endpoint <- observed_endpoints %>% filter(date == fit_end)
+message(sprintf("NAIRU observed cutoff: %s (unemployment months: %d; quarterly trimmed mean: %.2f%%; WPI log growth: %.4f%%)",
+                format(fit_end, "%Y Q%q"), endpoint$unemployment_months, endpoint$DLPTM, endpoint$DLWPI))
+if (fit_end < last_finished_quarter) {
+  message("Latest calendar quarter lacks some observed input data; fitting the previous common quarter.")
+}
+
+# The legacy constant extension of the inflation-expectations series is a
+# model assumption, not an observation. It cannot generate any new fit rows.
+# Preserve existing historical gap handling inside the observed sample only.
+data_set <- observed_data %>%
+  filter(date <= fit_end) %>%
+  left_join(pie_rbaq, by = "date") %>%
+  select(-unemployment_months) %>%
+  mutate(LUR_full = LUR, DLPTM_full = DLPTM)
+if (anyDuplicated(data_set$date)) {
+  stop("Duplicate estimation quarters after joining inflation expectations.")
+}
+
+log_dataset_debug(data_set, "Observed-quarter dataset (before historical gap filling)")
 data_set <- data_set %>%
-  mutate(dl4pmcg = ifelse(is.na(dl4pmcg) & !is.na(DLPTM), 
-                          mean(dl4pmcg, na.rm = TRUE), 
-                          dl4pmcg))
-         
+  mutate(across(-date, ~ na.locf(.x, na.rm = FALSE))) %>%
+  mutate(dl4pmcg = ifelse(is.na(dl4pmcg) & !is.na(DLPTM),
+                          mean(dl4pmcg, na.rm = TRUE), dl4pmcg))
+stopifnot(max(data_set$date) == fit_end,
+          all(vapply(required_observations, function(nm)
+            identical(tail(data_set[[nm]], 1L), endpoint[[nm]]), logical(1))))
+
+# Replace the retired partial-quarter diagnostic with a provenance record.
+readr::write_csv(
+  endpoint %>% mutate(input_status = "observed complete quarter",
+                      partial_quarter_used = FALSE),
+  file.path(data_dir, "latest_quarter_partial_inputs.csv"))
+unlink(file.path(out_dir, "latest_quarter_partial_crosswalk.png"))
+
 # Pick Sample
 est_data <- data_set %>%
   filter(date > "1997q3" ) %>%
@@ -632,39 +524,27 @@ run_single_wage_inflation_model <- function(
     )
 
   if (identical(file_stubs$nairu, "NAIRU_baseline")) {
-    latest_analysis_date <- if (!is.null(partial_debug) && nrow(partial_debug) > 0) {
-      partial_debug$date[[1]]
-    } else {
-      min(max(R_6202$date, na.rm = TRUE), max(R_trimmed_mean$date, na.rm = TRUE))
-    }
-
     latest_analysis <- infl_pi_decomp %>%
       mutate(unemployment_rate = est_df$LUR) %>%
       filter(
-        date_qtr <= latest_analysis_date,
+        date_qtr == fit_end,
         is.finite(unemployment_rate),
         is.finite(fitted),
         is.finite(actual)
       ) %>%
-      slice_tail(n = 1) %>%
       transmute(
         date = date_qtr,
         unemployment_rate,
-        expected_inflation = fitted,
+        fitted_inflation = fitted,
         actual_inflation = actual,
-        inflation_surprise = actual_inflation - expected_inflation,
-        nairu_revision = case_when(
-          inflation_surprise > 0.05 ~ "higher",
-          inflation_surprise < -0.05 ~ "lower",
-          TRUE ~ "unchanged"
-        )
+        inflation_residual = actual_inflation - fitted_inflation
       ) %>%
       mutate(
         analysis = glue::glue(
-          "Given unemployment was {sprintf('%.2f', unemployment_rate)}%, ",
-          "we expect inflation to be around {sprintf('%.2f', expected_inflation)}%. ",
-          "It was in fact {sprintf('%.2f', actual_inflation)}%, which revises our ",
-          "NAIRU estimate {nairu_revision}."
+          "In {format(date, '%Y Q%q')}, unemployment was {sprintf('%.2f', unemployment_rate)}%. ",
+          "Observed trimmed-mean inflation was {sprintf('%.2f', actual_inflation)}% ",
+          "and fitted inflation was {sprintf('%.2f', fitted_inflation)}%. ",
+          "This is an in-sample residual, not a forecast or a NAIRU revision."
         )
       )
 
@@ -1297,3 +1177,19 @@ for (series_result in wage_series_results) {
 
 csv_path <- file.path(data_dir, "est_data.csv")
 readr::write_csv(est_data_completed, csv_path)
+
+# A compact validation record lets CI compare exactly the same observed quarter
+# across all published specifications without pushing branch outputs.
+published_nairu_models <- c("NAIRU_baseline", "NAIRU_aena", "NAIRU_wpi",
+  "NAIRU_aena_wpi", "NAIRU_ulc_wpi", "NAIRU_ulc_aena", "NAIRU_ulc_aena_wpi")
+published_medians <- vapply(published_nairu_models, function(model) {
+  result <- suppressMessages(readr::read_csv(file.path(data_dir, paste0(model, ".csv")),
+    show_col_types = FALSE))
+  stopifnot(tail(result$date, 1) == format(fit_end, "%Y Q%q"),
+            is.finite(tail(result$median, 1)))
+  message(sprintf("NAIRU endpoint %s: %s %.4f%%", format(fit_end, "%Y Q%q"),
+                  model, tail(result$median, 1)))
+  tail(result$median, 1)
+}, numeric(1))
+message(sprintf("NAIRU published-model average %s: %.4f%%",
+                format(fit_end, "%Y Q%q"), mean(published_medians)))
