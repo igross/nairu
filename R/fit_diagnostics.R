@@ -25,18 +25,35 @@ nairu_fit_diagnostics <- function(fit, max_treedepth = 12L) {
 }
 
 sample_nairu <- function(model, data) {
-  fit <- rstan::sampling(model, data = data, chains = 4, cores = 4,
-    iter = 4000, warmup = 2000, seed = 27092026,
-    control = list(adapt_delta = 0.95, max_treedepth = 12))
-  diagnostics <- nairu_fit_diagnostics(fit)
-  message(sprintf("NAIRU diagnostics: max R-hat %.4f; min bulk ESS %.0f; min tail ESS %.0f",
-    max(diagnostics$parameters$rhat), min(diagnostics$parameters$ess_bulk),
-    min(diagnostics$parameters$ess_tail)))
-  if (!diagnostics$passed) {
+  # Keep the normal fit unchanged. If it fails diagnostics, reduce the
+  # integrator step size and evaluate a fresh fit, never pool attempts.
+  attempts <- list(
+    list(adapt_delta = 0.95, max_treedepth = 12L, warmup = 2000L),
+    list(adapt_delta = 0.99, max_treedepth = 14L, warmup = 2000L),
+    list(adapt_delta = 0.995, max_treedepth = 15L, warmup = 3000L)
+  )
+  for (i in seq_along(attempts)) {
+    a <- attempts[[i]]
+    message(sprintf(
+      "NAIRU sampler attempt %d/%d: adapt_delta %.3f; max_treedepth %d; warmup %d",
+      i, length(attempts), a$adapt_delta, a$max_treedepth, a$warmup))
+    fit <- rstan::sampling(model, data = data, chains = 4, cores = 4,
+      iter = a$warmup + 2000L, warmup = a$warmup, seed = 27092026,
+      control = list(adapt_delta = a$adapt_delta, max_treedepth = a$max_treedepth))
+    diagnostics <- nairu_fit_diagnostics(fit, max_treedepth = a$max_treedepth)
+    message(sprintf(
+      paste0("NAIRU diagnostics: max R-hat %.4f; min bulk ESS %.0f; ",
+             "min tail ESS %.0f; divergences %d; treedepth hits %d; min E-BFMI %.3f"),
+      max(diagnostics$parameters$rhat), min(diagnostics$parameters$ess_bulk),
+      min(diagnostics$parameters$ess_tail), sum(diagnostics$chains$divergences),
+      sum(diagnostics$chains$treedepth_hits), min(diagnostics$chains$ebfmi)))
+    if (diagnostics$passed) return(fit)
+
     print(diagnostics$chains)
-    print(head(diagnostics$parameters[order(diagnostics$parameters$rhat, decreasing = TRUE), ], 10))
-    stop('NAIRU fit failed convergence checks; no estimates from this fit exported. ',
-         'Inspect R-hat, effective sample sizes and sampler diagnostics before retrying.')
+    print(head(diagnostics$parameters[order(diagnostics$parameters$rhat,
+      decreasing = TRUE), ], 10))
+    rm(fit)
   }
-  fit
+  stop("NAIRU fit failed convergence checks after all sampler attempts; ",
+       "no estimates from this fit exported.")
 }
