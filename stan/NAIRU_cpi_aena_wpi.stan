@@ -9,8 +9,8 @@ data {
   int<lower=1> T;
   int<lower=1> J;
   matrix[T, J] Y;                      // cols: AENA, WPI, import, LUR, CPI, PIE, d1, d2, d3, d4
-  int<lower=0, upper=1> wage_obs[T, 2];
-  int<lower=0, upper=T> missing_wage_index[2];
+  array[T, 2] int<lower=0, upper=1> wage_obs;
+  array[2] int<lower=0, upper=T> missing_wage_index;
 }
 
 transformed data {
@@ -19,8 +19,8 @@ transformed data {
   vector[T] wage2_demeaned;
   real import_mean = 0;
   real exp_mean = 0;
-  real wage_sum[2];
-  int wage_count[2];
+  array[2] real wage_sum;
+  array[2] int wage_count;
 
   for (j in 1:2) {
     wage_sum[j] = 0;

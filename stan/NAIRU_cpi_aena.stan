@@ -16,7 +16,7 @@ data {
   int<lower=1> T;               // # observations
   int<lower=1> J;               // dimension of Y
   matrix[T, J] Y;               // data matrix
-  int<lower=0, upper=1> aena_obs[T];
+  array[T] int<lower=0, upper=1> aena_obs;
   int<lower=0, upper=T> missing_aena_index;
 }
 
@@ -44,7 +44,7 @@ transformed data {
     Y1_mean = 0;
   }
 
-  if (fabs(Y5_mean) > 1e-9) {
+  if (abs(Y5_mean) > 1e-9) {
     delta_pu_prior_mean = Y1_mean / Y5_mean;
   } else {
     delta_pu_prior_mean = 0;

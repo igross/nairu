@@ -16,7 +16,7 @@ data {
   int<lower=1> T;               // # observations
   int<lower=1> J;               // dimension of Y
   matrix[T, J] Y;               // data matrix
-  int<lower=0, upper=1> ulc_obs[T];
+  array[T] int<lower=0, upper=1> ulc_obs;
   int<lower=0, upper=T> missing_ulc_index;
   array[4] int<lower=0, upper=1> dummy_active;
 }

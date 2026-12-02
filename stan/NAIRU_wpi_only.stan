@@ -8,7 +8,7 @@ data {
   int<lower=1> T;
   int<lower=1> J;
   matrix[T, J] Y;                    // cols: WPI, LUR, PIE, dummy3, dummy4
-  int<lower=0, upper=1> wage_obs[T];
+  array[T] int<lower=0, upper=1> wage_obs;
   int<lower=0, upper=T> missing_wage_index;
 }
 
